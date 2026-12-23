@@ -12,6 +12,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/joshuadouch/berth/internal/plugins/cloudflare"
 )
 
 // Record is a DNS record a mail domain needs.
@@ -219,7 +221,7 @@ func (r Resolver) Lookup(ctx context.Context, typ, name string) ([]string, error
 // Cloudflare reads and creates records through the Cloudflare API.
 type Cloudflare struct {
 	Token string
-	Base  string // tests; default https://api.cloudflare.com/client/v4
+	Base  string // tests; default cloudflare.API
 	HTTP  *http.Client
 	zones map[string]string
 }
@@ -227,7 +229,7 @@ type Cloudflare struct {
 func (c *Cloudflare) call(ctx context.Context, method, path string, body, out any) error {
 	base := c.Base
 	if base == "" {
-		base = "https://api.cloudflare.com/client/v4"
+		base = cloudflare.API
 	}
 	var rd io.Reader
 	if body != nil {

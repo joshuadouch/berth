@@ -54,6 +54,7 @@ func (p *Plugin) setOwner(ctx context.Context, domain, account string) error {
 	o := p.owners(ctx)
 	if account == "" {
 		delete(o, domain)
+		p.dropDNS(ctx, domain)
 	} else {
 		cur := o[domain]
 		if cur.Created.IsZero() {
@@ -205,9 +206,13 @@ func verifyValue(account, domain string) string {
 }
 
 // proven reports whether a customer controls a domain: it is one of their
-// zones in the DNS plugin, or it has their verification TXT record.
+// zones in the DNS plugin, an active zone their own Cloudflare token can write
+// to, or it has their verification TXT record.
 func (p *Plugin) proven(ctx context.Context, account, domain string) bool {
 	if z, ok := p.zones(ctx); ok && z.ZoneOf(ctx, account, domain) != "" {
+		return true
+	}
+	if cf, ok := p.cloudflare(ctx); ok && cf.ProveZone(ctx, account, domain) {
 		return true
 	}
 	var res DNS = Resolver{}
@@ -270,8 +275,9 @@ func (b berthDNS) Create(ctx context.Context, r Record) error {
 }
 
 // dnsForDomain picks where a domain's records live: a zone on Berth's own
-// nameservers owned by the domain's account, the Cloudflare account of the
-// plugin's token, or (neither) plain lookups with the records shown to add.
+// nameservers owned by the domain's account, the Cloudflare account connected
+// for it on the Cloudflare page, the Cloudflare account of this plugin's own
+// token, or (none of them) plain lookups with the records shown to add.
 func (p *Plugin) dnsForDomain(ctx context.Context, c plugin.Config, owner, domain string) (DNS, string) {
 	if p.dns != nil {
 		return p.dns, "test"
@@ -279,6 +285,11 @@ func (p *Plugin) dnsForDomain(ctx context.Context, c plugin.Config, owner, domai
 	if z, ok := p.zones(ctx); ok && owner != "" {
 		if zone := z.ZoneOf(ctx, owner, domain); zone != "" {
 			return berthDNS{z: z, zone: zone}, "berth"
+		}
+	}
+	if h, ok := p.cloudflare(ctx); ok && owner != "" {
+		if t, ok := h.ZoneToken(ctx, owner, domain); ok {
+			return &Cloudflare{Token: t, Base: p.cfBase, HTTP: p.httpClient}, "cloudflare"
 		}
 	}
 	if t := c.Str("cf_token"); t != "" {

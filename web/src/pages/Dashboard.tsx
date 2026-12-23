@@ -141,11 +141,13 @@ function MailStart() {
   const { me } = useMe();
   const b = me?.brand;
   const dns = me?.plugins.some((p) => p.id === 'dns');
+  const cf = me?.plugins.some((p) => p.id === 'cloudflare');
   return (
     <div className="card" style={{ marginBottom: 16 }}><div className="ch"><h3>Getting started</h3></div><div className="cb">
       <ol className="steps" style={{ margin: 0, paddingLeft: 20, lineHeight: 1.7 }}>
         <li>Open <Link to="/p/mailcow">Mail</Link> and check your domain is listed. It shows the DNS records your domain needs.</li>
         {dns && <li>Easiest: add the domain under <Link to="/p/dns">DNS</Link> and set its nameservers at your registrar; the mail records are made for you.</li>}
+        {cf && <li>Domain in Cloudflare? Connect it under <Link to="/p/cloudflare">Cloudflare</Link> and the mail records are added there for you.</li>}
         <li>Add mailboxes for your team, then read mail in webmail or any mail app.</li>
       </ol>
       {(b?.support_email || b?.support_url) && <small className="help">Stuck? {b.support_email && <a href={'mailto:' + b.support_email}>{b.support_email}</a>}{b.support_email && b.support_url && ' · '}{b.support_url && <a href={b.support_url} target="_blank" rel="noreferrer">Support</a>}</small>}
