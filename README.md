@@ -98,6 +98,7 @@ by default (cgroup v2); check with `systemctl status berth-acct-<account>.slice`
   pointing at this server, kept right as domains change; certificates are
   checked through Cloudflare DNS, so HTTPS works before DNS moves. Hosting
   customers can connect their own Cloudflare account on the Cloudflare page.
+  Mail domains get their mail records the same way, with or without a website.
 - **Clear Cloudflare's cache** for a site's domains in one click.
 - PHP version, memory, upload limit, workers, execution time, input vars and any
   other `php.ini` setting per site; extra domains with an
@@ -252,7 +253,8 @@ Manages a [mailcow](https://mailcow.email) server: mail domains, mailboxes
 3. creates the DNS records: MX, SPF, mailcow DKIM, the three SES DKIM CNAMEs,
    MAIL FROM MX and SPF, and DMARC (only when there is none). They go into the
    domain's zone on Berth's own nameservers when its account hosts it on the
-   DNS page, otherwise into **Cloudflare** when the token can see the zone.
+   DNS page, otherwise into the **Cloudflare** account connected on the
+   Cloudflare page (no website needed), or the one of this plugin's own token.
    Records that already exist with other values are never changed; they show
    as clashes. Otherwise the page lists the records to add;
 4. once SES has verified the domain (Berth checks every five minutes), turns on
@@ -271,7 +273,9 @@ Setup:
   from its secret key, so one key does both (or enter separate SMTP
   credentials). A new SES account is in the sandbox until AWS grants production
   access; the Test button tells you.
-- Cloudflare (optional): a token with **Zone → DNS → Edit** on the mail domains.
+- Cloudflare (optional): connect it in the Cloudflare plugin. Its token needs
+  **Zone → Zone → Read** and **Zone → DNS → Edit** on the mail domains. The
+  mailcow plugin's own token is only for domains in another Cloudflare account.
 
 **Customers.** Every mail domain belongs to an account; domains that were in
 mailcow before belong to the admin's account. A customer gets the **Mail** page
@@ -280,7 +284,8 @@ their account. They see only their own domains and can add mailboxes, aliases
 and catch-alls, change passwords and quotas, and delete what they made, within
 the plan's mail domains, mailboxes, aliases and storage. SES, pausing a domain
 and its limits stay with admins. To add a domain themselves a customer must
-prove it is theirs: either it is one of their zones on the DNS page, or it has
+prove it is theirs: either it is one of their zones on the DNS page, it is active in the
+Cloudflare account they connected, or it has
 the `_berth-verify.<domain>` TXT record the page gives them. The **Webmail**
 button goes to the plugin's webmail address (or SOGo on the mail host).
 

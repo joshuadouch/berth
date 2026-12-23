@@ -33,7 +33,7 @@ func (p *Plugin) Info() plugin.Info {
 	return plugin.Info{
 		ID:          ID,
 		Name:        "Cloudflare",
-		Description: "Point sites' DNS at this server in Cloudflare and keep it right, get certificates through Cloudflare DNS, and clear Cloudflare's cache from a site's page. Your accounts use your token; hosting customers can connect their own Cloudflare account on the Cloudflare page.",
+		Description: "Point sites' DNS at this server in Cloudflare and keep it right, add mail domains' records (with or without a website), get certificates through Cloudflare DNS, and clear Cloudflare's cache from a site's page. Your accounts use your token; hosting customers can connect their own Cloudflare account on the Cloudflare page.",
 		Version:     "2.0",
 		Icon:        "cloud",
 		NavLabel:    "Cloudflare",
@@ -316,7 +316,21 @@ func (p *Plugin) overview(w http.ResponseWriter, r *http.Request) {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Domain < out[j].Domain })
 	st, _ := p.host.Store.Settings(ctx)
+	mail, mailErr := []plugin.MailDNS{}, ""
+	if m, ok := p.mail(ctx); ok {
+		account := u.AccountID
+		if u.IsAdmin() {
+			account = ""
+		}
+		if l, err := m.MailDNS(ctx, account); err != nil {
+			mailErr = "Mail domains could not be loaded"
+			p.host.Log.Warn("listing mail domains", "err", err)
+		} else {
+			mail = l
+		}
+	}
 	plugin.WriteJSON(w, 200, map[string]any{
+		"mail": mail, "mail_error": mailErr,
 		"own_token": own.Token != "", "zones": own.Zones, "server_token": own.Token == "" && p.host.Chosen(ctx, u.AccountID) && c.Str("token") != "",
 		"dns_on": c.Bool("dns"), "proxied": c.Bool("proxied"), "ipv4": st.Brand.IPv4, "ipv6": st.Brand.IPv6, "sites": out,
 	})
@@ -348,7 +362,14 @@ func (p *Plugin) connect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p.host.Event(ctx, "info", u.Username+" connected a Cloudflare account ("+strings.Join(zones, ", ")+")")
-	go p.syncAccount(context.WithoutCancel(ctx), u.AccountID)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Minute)
+		defer cancel()
+		p.syncAccount(ctx, u.AccountID)
+		if _, err := p.syncMail(ctx, u.AccountID); err != nil {
+			p.host.Event(ctx, "error", "Cloudflare: checking mail domains failed: "+err.Error())
+		}
+	}()
 	plugin.WriteJSON(w, 200, map[string]any{"ok": true, "zones": zones})
 }
 
@@ -392,7 +413,12 @@ func (p *Plugin) syncAll(w http.ResponseWriter, r *http.Request) {
 		account = ""
 	}
 	n := p.syncAccount(r.Context(), account)
-	plugin.WriteJSON(w, 200, map[string]any{"ok": true, "sites": n})
+	mail, err := p.syncMail(r.Context(), account)
+	if err != nil {
+		plugin.WriteErr(w, 502, "sites are checked, but mail domains could not be: "+err.Error())
+		return
+	}
+	plugin.WriteJSON(w, 200, map[string]any{"ok": true, "sites": n, "mail": mail})
 }
 
 func (p *Plugin) getSiteDNS(w http.ResponseWriter, r *http.Request) {

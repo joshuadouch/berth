@@ -16,7 +16,7 @@ interface Limits { domains: number; mailboxes: number; aliases: number; storage_
 interface Usage { domains: number; mailboxes: number; aliases: number; quota_mb: number; bytes_used: number }
 interface Overview {
   domains: Domain[]; suggestions: string[]; ses: boolean; ses_default: boolean; dns_mode: string; mail_host: string; url?: string;
-  webmail: string; mailbox_quota_mb: number; error?: string; customer: boolean;
+  webmail: string; mailbox_quota_mb: number; error?: string; customer: boolean; cloudflare: boolean;
   limits?: Limits; usage?: Usage; accounts?: Account[]; admin_account?: string;
 }
 interface Mailbox { address: string; local_part: string; name: string; quota_mb: number; bytes_used: number; messages: number; active: boolean; last_login?: number }
@@ -26,7 +26,7 @@ interface Step { name: string; status: string; detail?: string }
 interface Setup { steps: Step[]; records: DNSRecord[] }
 interface Detail {
   domain: Domain; mailboxes: Mailbox[]; aliases: Alias[]; records: DNSRecord[]; dns_mode: string; mailbox_error?: string; alias_error?: string;
-  webmail: string; mail_host: string; customer: boolean; accounts?: Account[];
+  webmail: string; mail_host: string; customer: boolean; cloudflare: boolean; accounts?: Account[];
   ses: { configured: boolean; identity?: boolean; verified?: boolean; dkim_status?: string; mail_from?: string; mail_from_status?: string; error?: string };
 }
 
@@ -155,7 +155,7 @@ function AddDomain({ o, onClose }: { o: Overview; onClose: () => void }) {
         <Field label="Type"><Copyable value={verify.type} /></Field>
         <Field label="Name"><Copyable value={verify.name} /></Field>
         <Field label="Value"><Copyable value={verify.value} /></Field>
-        <p className="dim" style={{ fontSize: 12 }}>Domains already on your DNS page don't need this.</p>
+        <p className="dim" style={{ fontSize: 12 }}>Domains on your DNS page don't need this{o.cloudflare && <>, and neither do domains active in Cloudflare once you connect it on the <Link to="/p/cloudflare">Cloudflare</Link> page</>}.</p>
       </div></div>}
       {!o.customer && (o.accounts ?? []).length > 1 && <Field label="Account" help="Who the domain belongs to. Customers see and manage their own domains.">
         <select className="input" value={f.account} onChange={(e) => setF({ ...f, account: e.target.value })}>
@@ -167,8 +167,8 @@ function AddDomain({ o, onClose }: { o: Overview; onClose: () => void }) {
             help="Adds the domain to SES with DKIM and a custom MAIL FROM, and switches on the SES transport in mailcow as soon as SES has verified it." />
         : <p className="muted" style={{ marginBottom: 14 }}>Amazon SES is not set up, so mail goes out directly from mailcow. Add SES keys on the Plugins page to change that.</p>}
       <p className="dim" style={{ fontSize: 12, marginBottom: 14 }}>
-        {o.customer ? 'If the domain is on your DNS page, Berth adds the mail records for you. Otherwise it lists the records to add at your DNS provider.'
-          : 'Missing DNS records are created on Berth\'s nameservers when the domain is hosted there, or in Cloudflare when your token can see it; existing ones are never changed. Otherwise Berth lists the records to add.'}
+        {o.customer ? `If the domain is on your DNS page${o.cloudflare ? ' or in the Cloudflare account you connected' : ''}, the mail records are added for you. Otherwise you get a list of records to add at your DNS provider.`
+          : 'Missing DNS records are created on Berth\'s nameservers when the domain is hosted there, or in the Cloudflare account connected for its owner; existing ones are never changed. Otherwise Berth lists the records to add.'}
       </p>
       <button className="btn p" disabled={busy || !f.domain.trim()} onClick={go}>{busy ? 'Setting up…' : 'Add domain'}</button>
     </Modal>
@@ -318,7 +318,8 @@ function DomainPage({ domain }: { domain: string }) {
         </div>
       </div>
       <Records records={data.records} />
-      <div className="cb dim" style={{ fontSize: 12 }}>{data.dns_mode === 'berth' ? 'Read from the domain\'s zone on your DNS page.' : data.dns_mode === 'cloudflare' ? 'Read from Cloudflare.' : 'Looked up in public DNS. Add the missing ones where the domain\'s DNS is managed; click a record to copy it.'}</div>
+      <div className="cb dim" style={{ fontSize: 12 }}>{data.dns_mode === 'berth' ? 'Read from the domain\'s zone on your DNS page.' : data.dns_mode === 'cloudflare' ? 'Read from Cloudflare.' : 'Looked up in public DNS. Add the missing ones where the domain\'s DNS is managed; click a record to copy it.'}
+        {data.dns_mode === 'lookup' && data.cloudflare && <> Is it in Cloudflare? {data.customer ? <>Connect your account on the <Link to="/p/cloudflare">Cloudflare</Link> page</> : <>Connect the account that holds it on the <Link to="/p/cloudflare">Cloudflare</Link> page</>} and the records are added for you.</>}</div>
     </div>
       </div>
       {mbox && <MailboxModal domain={domain} m={mbox === 'new' ? null : mbox} onClose={() => setMbox(null)} onDone={(pw) => { setMbox(null); if (pw) setNewPw(pw); reload(); }} />}

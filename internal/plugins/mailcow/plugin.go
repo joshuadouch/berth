@@ -44,7 +44,7 @@ func (p *Plugin) Info() plugin.Info {
 	return plugin.Info{
 		ID:          "mailcow",
 		Name:        "Mailcow",
-		Description: "Manage mailcow mail domains, mailboxes and aliases. New domains are verified in Amazon SES and send their mail through it, with the DNS records created on Berth's nameservers or in Cloudflare. Customers whose plan includes mail get a Mail page for their own domains.",
+		Description: "Manage mailcow mail domains, mailboxes and aliases. New domains are verified in Amazon SES and send their mail through it, with the DNS records created on Berth's nameservers or in the Cloudflare account connected on the Cloudflare page. Customers whose plan includes mail get a Mail page for their own domains.",
 		Version:     "1.0",
 		Icon:        "mail",
 		NavLabel:    "Mail",
@@ -67,7 +67,7 @@ func (p *Plugin) Info() plugin.Info {
 			{Key: "smtp_user", Label: "SES SMTP username (optional)", Type: plugin.Text, Section: "Amazon SES", Help: "Only if mailcow should relay with separate SMTP credentials instead of the access key above."},
 			{Key: "smtp_password", Label: "SES SMTP password (optional)", Type: plugin.Secret, Section: "Amazon SES"},
 
-			{Key: "cf_token", Label: "Cloudflare API token", Type: plugin.Secret, Section: "DNS", Help: "Zone → DNS → Edit for your mail domains. Without one, Berth shows the records for you to add yourself."},
+			{Key: "cf_token", Label: "Cloudflare API token", Type: plugin.Secret, Section: "DNS", Help: "Usually blank: domains in the Cloudflare account connected on the Cloudflare page are found without it. Fill it in for mail domains that are in a different Cloudflare account (Zone → DNS → Edit)."},
 			{Key: "dns_create", Label: "Create missing DNS records", Type: plugin.Bool, Section: "DNS", Default: true, Help: "Existing records that differ are never changed; they are shown as conflicts."},
 			{Key: "dmarc", Label: "DMARC record for new domains", Type: plugin.Text, Section: "DNS", Default: "v=DMARC1; p=none", Help: "Added only when the domain has no DMARC record. Blank skips it."},
 		},
@@ -330,6 +330,7 @@ func (p *Plugin) Setup(ctx context.Context, c plugin.Config, domain, owner strin
 	d, mode := p.dnsForDomain(ctx, c, owner, domain)
 	create := mode != "lookup" && c.Bool("dns_create")
 	res.Records = Check(ctx, d, plan.Records(), create)
+	p.saveDNS(ctx, domain, mode, res.Records, nil)
 	var made, missing, clash, failed int
 	for _, r := range res.Records {
 		switch r.Status {
@@ -507,7 +508,8 @@ func (p *Plugin) overview(w http.ResponseWriter, r *http.Request) {
 	acc, isCustomer := customer(r)
 	_, mode := p.dnsFor(c)
 	out := map[string]any{"domains": []Domain{}, "suggestions": []string{}, "ses": p.ses(c) != nil, "ses_default": c.Bool("ses_default"),
-		"dns_mode": mode, "mail_host": mailHost(c), "webmail": webmail(c), "mailbox_quota_mb": c.Int("mailbox_quota_mb"), "customer": isCustomer}
+		"dns_mode": mode, "mail_host": mailHost(c), "webmail": webmail(c), "mailbox_quota_mb": c.Int("mailbox_quota_mb"), "customer": isCustomer,
+		"cloudflare": p.cloudflareOffered(ctx, plugin.User(r).AccountID)}
 	if !isCustomer {
 		out["url"] = c.Str("url")
 	}
@@ -743,7 +745,8 @@ func (p *Plugin) getDomain(w http.ResponseWriter, r *http.Request) {
 	owner := p.ownerOf(ctx, d)
 	dom.Owner = owner
 	_, isCustomer := customer(r)
-	out := map[string]any{"domain": dom, "webmail": webmail(c), "mail_host": mailHost(c), "customer": isCustomer}
+	out := map[string]any{"domain": dom, "webmail": webmail(c), "mail_host": mailHost(c), "customer": isCustomer,
+		"cloudflare": p.cloudflareOffered(ctx, owner)}
 	if !isCustomer {
 		out["accounts"] = p.accountList(ctx)
 	}
@@ -775,33 +778,15 @@ func (p *Plugin) getDomain(w http.ResponseWriter, r *http.Request) {
 	}()
 	go func() {
 		defer wg.Done()
-		dkim, _ := mc.DKIM(ctx, d)
-		plan := Plan{Domain: d, MailHost: mailHost(c), DKIM: dkim, DMARC: c.Str("dmarc")}
-		sesView := map[string]any{"configured": false}
-		if s := p.ses(c); s != nil {
-			sesView["configured"] = true
-			id, err := s.Identity(ctx, d)
-			switch {
-			case isSESType(err, "NotFoundException"):
-				sesView["identity"] = false
-			case err != nil:
-				sesView["error"] = err.Error()
-			default:
-				sesView["identity"] = true
-				sesView["verified"] = id.VerifiedForSending
-				sesView["dkim_status"] = id.Dkim.Status
-				sesView["mail_from"] = id.MailFrom.Domain
-				sesView["mail_from_status"] = id.MailFrom.Status
-				plan.SES, plan.Tokens, plan.Region = true, id.Dkim.Tokens, s.Region
-				if id.MailFrom.Domain != "" {
-					plan.MailFrom = strings.TrimSuffix(id.MailFrom.Domain, "."+d)
-				}
-			}
-		}
+		plan, sesView, planErr := p.dnsPlan(ctx, c, mc, d)
 		set("ses", sesView)
 		dn, mode := p.dnsForDomain(ctx, c, owner, d)
+		recs := Check(ctx, dn, plan.Records(), false)
+		if planErr == nil {
+			p.saveDNS(ctx, d, mode, recs, nil)
+		}
 		set("dns_mode", mode)
-		set("records", Check(ctx, dn, plan.Records(), false))
+		set("records", recs)
 	}()
 	wg.Wait()
 	plugin.WriteJSON(w, 200, out)

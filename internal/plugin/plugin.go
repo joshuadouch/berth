@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/joshuadouch/berth/internal/model"
 	"github.com/joshuadouch/berth/internal/store"
@@ -132,6 +133,23 @@ type DNSChallenger interface {
 	// PresentTXT publishes value at fqdn (e.g. _acme-challenge.example.com),
 	// waits until it can be seen, and returns a function that removes it.
 	PresentTXT(ctx context.Context, account, fqdn, value string) (cleanup func(), err error)
+}
+
+// MailDNS is how a mail domain's DNS records looked when they were last
+// checked, for the mail plugin to share with other plugins.
+type MailDNS struct {
+	Domain  string `json:"domain"`
+	Account string `json:"account_id"`
+	// Where is what holds the records: "cloudflare", "berth" (Berth's own
+	// nameservers), "lookup" (somewhere Berth cannot write) or "" (not
+	// checked yet).
+	Where    string    `json:"where"`
+	Records  int       `json:"records"`
+	Missing  int       `json:"missing"`
+	Conflict int       `json:"conflict"`
+	Failed   int       `json:"failed"`
+	Error    string    `json:"error,omitempty"`
+	Checked  time.Time `json:"checked,omitempty"`
 }
 
 // Config holds a plugin's settings.
