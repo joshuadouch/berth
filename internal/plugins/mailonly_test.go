@@ -139,6 +139,11 @@ func (f *mcFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// noDNS is a public DNS that has none of the records.
+type noDNS struct{}
+
+func (noDNS) Lookup(context.Context, string, string) ([]string, error) { return nil, nil }
+
 // TestMailOnlyDomainInCloudflare follows an email-only customer (no website)
 // whose domain is in their own Cloudflare account.
 func TestMailOnlyDomainInCloudflare(t *testing.T) {
@@ -157,6 +162,9 @@ func TestMailOnlyDomainInCloudflare(t *testing.T) {
 	defer mcs.Close()
 	old := cloudflare.API
 	cloudflare.API = cfs.URL
+	oldDNS := mailcow.PublicDNS
+	mailcow.PublicDNS = noDNS{}
+	defer func() { mailcow.PublicDNS = oldDNS }()
 	defer func() { cloudflare.API = old }()
 
 	admin := model.User{ID: "u-admin", Username: "admin", Role: model.RoleAdmin, AccountID: "acc-admin", PasswordHash: "x"}
@@ -223,7 +231,7 @@ func TestMailOnlyDomainInCloudflare(t *testing.T) {
 	if len(l) != 1 {
 		t.Fatal(l)
 	}
-	if m := l[0].(map[string]any); m["domain"] != "dana.test" || m["where"] != "cloudflare" || m["missing"] != 0.0 {
+	if m := l[0].(map[string]any); m["domain"] != "dana.test" || m["where"] != "cloudflare" || m["missing"] != 0.0 || m["not_live"] == 0.0 {
 		t.Fatal(m)
 	}
 

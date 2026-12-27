@@ -135,6 +135,8 @@ type Identity struct {
 		SigningEnabled bool     `json:"SigningEnabled"`
 		Status         string   `json:"Status"`
 		Tokens         []string `json:"Tokens"`
+		// HostedZone is what the DKIM CNAMEs point into; it depends on the region.
+		HostedZone string `json:"SigningHostedZone"`
 	} `json:"DkimAttributes"`
 	MailFrom struct {
 		Domain   string `json:"MailFromDomain"`
@@ -172,6 +174,17 @@ func (s *SES) EnsureIdentity(ctx context.Context, domain string) (Identity, bool
 	}
 	id, err = s.Identity(ctx, domain)
 	return id, true, err
+}
+
+// RestartVerification makes SES look for a domain's DKIM records again. SES
+// stops looking after 72 hours and has no call to resume, so (as AWS advises)
+// the identity is deleted and created again; its DKIM tokens may change.
+func (s *SES) RestartVerification(ctx context.Context, domain string) (Identity, error) {
+	if err := s.DeleteIdentity(ctx, domain); err != nil {
+		return Identity{}, err
+	}
+	id, _, err := s.EnsureIdentity(ctx, domain)
+	return id, err
 }
 
 // SetMailFrom sets a custom MAIL FROM domain (blank removes it).

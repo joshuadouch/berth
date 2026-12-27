@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/joshuadouch/berth/internal/plugins/cloudflare"
@@ -30,7 +31,7 @@ type Record struct {
 	// the owner's choice).
 	KeepAny bool `json:"-"`
 
-	Status   string   `json:"status"`             // ok, created, missing, conflict, error
+	Status   string   `json:"status"`             // ok, created, missing, conflict, not_live, error
 	Existing []string `json:"existing,omitempty"` // what is there instead
 	Error    string   `json:"error,omitempty"`
 }
@@ -42,6 +43,7 @@ type Plan struct {
 	DKIM     DKIM     // mailcow's DKIM key
 	SES      bool     // SES identity in use
 	Tokens   []string // SES Easy DKIM tokens
+	DKIMZone string   // where the SES DKIM CNAMEs point (default dkim.amazonses.com)
 	Region   string
 	MailFrom string // custom MAIL FROM label, e.g. "bounce"
 	DMARC    string // TXT for _dmarc when there is none
@@ -67,8 +69,12 @@ func (p Plan) Records() []Record {
 		out = append(out, Record{Type: "TXT", Name: sel + "._domainkey." + d, Content: p.DKIM.TXT, Purpose: "mailcow DKIM key"})
 	}
 	if p.SES {
+		zone := p.DKIMZone
+		if zone == "" {
+			zone = "dkim.amazonses.com"
+		}
 		for _, t := range p.Tokens {
-			out = append(out, Record{Type: "CNAME", Name: t + "._domainkey." + d, Content: t + ".dkim.amazonses.com", Purpose: "Amazon SES DKIM (verifies the domain in SES)"})
+			out = append(out, Record{Type: "CNAME", Name: t + "._domainkey." + d, Content: t + "." + zone, Purpose: "Amazon SES DKIM (verifies the domain in SES)"})
 		}
 		if p.MailFrom != "" && p.Region != "" {
 			mf := p.MailFrom + "." + d
@@ -180,6 +186,46 @@ func Check(ctx context.Context, d DNS, recs []Record, create bool) []Record {
 		}
 	}
 	return recs
+}
+
+// PublicDNS is how CheckLive sees the internet's view of a domain (tests
+// replace it). It asks 1.1.1.1, as this server's own resolver may be local.
+var PublicDNS DNS = Resolver{R: &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
+	d := net.Dialer{Timeout: 3 * time.Second}
+	return d.DialContext(ctx, network, "1.1.1.1:53")
+}}}
+
+// CheckLive looks up records that are right in the zone Berth reads in public
+// DNS, which is what Amazon SES and other mail servers see. Ones public DNS
+// does not return become not_live: the domain's nameservers are not the ones
+// that hold the zone, or a CNAME is proxied by Cloudflare. A lookup that
+// fails proves nothing and changes nothing.
+func CheckLive(ctx context.Context, d DNS, recs []Record) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	var wg sync.WaitGroup
+	for i := range recs {
+		r := &recs[i]
+		if r.Status != "ok" {
+			continue
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			got, err := d.Lookup(ctx, r.Type, r.Name)
+			if err != nil {
+				return
+			}
+			got = slot(*r, got)
+			for _, g := range got {
+				if r.KeepAny || same(*r, g) {
+					return
+				}
+			}
+			r.Status, r.Existing = "not_live", got
+		}()
+	}
+	wg.Wait()
 }
 
 // Resolver checks records with ordinary DNS lookups.

@@ -13,7 +13,7 @@ export interface CFSite {
   proxied: boolean; off: boolean; records: CFRecord[]; checked?: string; note?: string;
 }
 export interface CFMail {
-  domain: string; account_id: string; where: '' | 'cloudflare' | 'berth' | 'lookup'; records: number; missing: number; conflict: number; failed: number;
+  domain: string; account_id: string; where: '' | 'cloudflare' | 'berth' | 'lookup'; records: number; missing: number; conflict: number; failed: number; not_live: number;
   error?: string; checked?: string;
 }
 interface Overview { mail: CFMail[]; mail_error: string; own_token: boolean; zones: string[] | null; server_token: boolean; dns_on: boolean; proxied: boolean; ipv4: string; ipv6: string; sites: CFSite[] }
@@ -34,13 +34,13 @@ function mailBadge(m: CFMail) {
   if (!m.where) return <Badge kind="n">Not checked yet</Badge>;
   if (m.where !== 'cloudflare') return <Badge kind="n">{m.where === 'berth' ? 'On our nameservers' : 'Not in Cloudflare'}</Badge>;
   if (m.error || m.failed) return <Badge kind="b">Error</Badge>;
-  return m.missing || m.conflict ? <Badge kind="a">Needs attention</Badge> : <Badge kind="g">All in place</Badge>;
+  return m.missing || m.conflict || m.not_live ? <Badge kind="a">Needs attention</Badge> : <Badge kind="g">All in place</Badge>;
 }
 
 function mailDetail(m: CFMail) {
   if (m.where !== 'cloudflare') return '';
   if (m.error) return m.error;
-  return [m.missing && `${m.missing} missing`, m.conflict && `${m.conflict} clash with records already there`].filter(Boolean).join(', ') || `${m.records} mail records`;
+  return [m.missing && `${m.missing} missing`, m.conflict && `${m.conflict} clash with records already there`, m.not_live && `${m.not_live} not visible in public DNS`].filter(Boolean).join(', ') || `${m.records} mail records`;
 }
 
 export default function Cloudflare() {

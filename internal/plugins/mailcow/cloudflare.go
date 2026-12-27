@@ -73,11 +73,58 @@ func (p *Plugin) dnsPlan(ctx context.Context, c plugin.Config, mc *Client, d str
 		view["mail_from"] = id.MailFrom.Domain
 		view["mail_from_status"] = id.MailFrom.Status
 		plan.SES, plan.Tokens, plan.Region = true, id.Dkim.Tokens, s.Region
+		plan.DKIMZone = id.Dkim.HostedZone
 		if id.MailFrom.Domain != "" {
 			plan.MailFrom = strings.TrimSuffix(id.MailFrom.Domain, "."+d)
 		}
 	}
 	return plan, view, err
+}
+
+// check checks (and maybe creates) records, then makes sure the ones that are
+// in a zone Berth reads directly can also be seen from the internet.
+func (p *Plugin) check(ctx context.Context, d DNS, where string, recs []Record, create bool) []Record {
+	recs = Check(ctx, d, recs, create)
+	if where == "cloudflare" || where == "berth" {
+		CheckLive(ctx, PublicDNS, recs)
+	}
+	return recs
+}
+
+// sesOff lists the domains an admin switched SES off for.
+func (p *Plugin) sesOff(ctx context.Context) map[string]bool {
+	m := map[string]bool{}
+	_ = p.host.GetData(ctx, "ses_off", &m)
+	if m == nil {
+		m = map[string]bool{}
+	}
+	return m
+}
+
+func (p *Plugin) setSESOff(ctx context.Context, domain string, off bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	m := p.sesOff(ctx)
+	if m[domain] == off {
+		return
+	}
+	if off {
+		m[domain] = true
+	} else {
+		delete(m, domain)
+	}
+	_ = p.host.SetData(ctx, "ses_off", m)
+}
+
+// sesUnfinished reports whether a domain was added to SES but never verified,
+// so setting it up again should carry on with SES.
+func (p *Plugin) sesUnfinished(ctx context.Context, c plugin.Config, domain string) bool {
+	s := p.ses(c)
+	if s == nil || p.sesOff(ctx)[domain] {
+		return false
+	}
+	id, err := s.Identity(ctx, domain)
+	return err == nil && !id.VerifiedForSending
 }
 
 func (p *Plugin) dnsStates(ctx context.Context) map[string]plugin.MailDNS {
@@ -98,6 +145,8 @@ func (p *Plugin) saveDNS(ctx context.Context, domain, where string, recs []Recor
 			s.Missing++
 		case "conflict":
 			s.Conflict++
+		case "not_live":
+			s.NotLive++
 		case "error":
 			s.Failed++
 			if s.Error == "" {
@@ -190,7 +239,7 @@ func (p *Plugin) SyncMailDNS(ctx context.Context, account string) (int, error) {
 				p.saveDNS(ctx, d.Domain, where, nil, err)
 				return
 			}
-			recs := Check(ctx, dns, plan.Records(), c.Bool("dns_create"))
+			recs := p.check(ctx, dns, where, plan.Records(), c.Bool("dns_create"))
 			p.saveDNS(ctx, d.Domain, where, recs, nil)
 			made := 0
 			for _, r := range recs {
