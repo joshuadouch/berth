@@ -298,8 +298,20 @@ func (p *Plugin) Setup(ctx context.Context, c plugin.Config, domain, owner strin
 			res.add("Amazon SES identity", "error", err.Error())
 			break
 		}
+		restarted := false
+		if !id.VerifiedForSending && id.Dkim.Status == "FAILED" {
+			// SES gave up looking for the DKIM records.
+			if id, err = s.RestartVerification(ctx, domain); err != nil {
+				res.add("Amazon SES identity", "error", "SES had stopped checking the domain, and starting again failed: "+err.Error())
+				break
+			}
+			restarted = true
+		}
 		plan.SES, plan.Tokens, plan.Region = true, id.Dkim.Tokens, s.Region
-		if created {
+		plan.DKIMZone = id.Dkim.HostedZone
+		if restarted {
+			res.add("Amazon SES identity", "ok", "SES had stopped checking the domain (it gives up after 72 hours); started the check again")
+		} else if created {
 			res.add("Amazon SES identity", "ok", "Added the domain with Easy DKIM")
 		} else {
 			res.add("Amazon SES identity", "ok", "Already in SES ("+strings.ToLower(id.Dkim.Status)+")")
@@ -307,7 +319,7 @@ func (p *Plugin) Setup(ctx context.Context, c plugin.Config, domain, owner strin
 		if mf := c.Str("ses_mail_from"); mf != "" {
 			plan.MailFrom = mf
 			want := mf + "." + domain
-			if !strings.EqualFold(id.MailFrom.Domain, want) {
+			if !strings.EqualFold(id.MailFrom.Domain, want) || id.MailFrom.Status == "FAILED" {
 				if err := s.SetMailFrom(ctx, domain, want); err != nil {
 					res.add("SES MAIL FROM", "error", err.Error())
 				} else {
@@ -329,9 +341,9 @@ func (p *Plugin) Setup(ctx context.Context, c plugin.Config, domain, owner strin
 
 	d, mode := p.dnsForDomain(ctx, c, owner, domain)
 	create := mode != "lookup" && c.Bool("dns_create")
-	res.Records = Check(ctx, d, plan.Records(), create)
+	res.Records = p.check(ctx, d, mode, plan.Records(), create)
 	p.saveDNS(ctx, domain, mode, res.Records, nil)
-	var made, missing, clash, failed int
+	var made, missing, clash, failed, dark int
 	for _, r := range res.Records {
 		switch r.Status {
 		case "created":
@@ -340,6 +352,8 @@ func (p *Plugin) Setup(ctx context.Context, c plugin.Config, domain, owner strin
 			missing++
 		case "conflict":
 			clash++
+		case "not_live":
+			dark++
 		case "error":
 			failed++
 		}
@@ -353,6 +367,9 @@ func (p *Plugin) Setup(ctx context.Context, c plugin.Config, domain, owner strin
 		res.add("DNS records", "warn", fmt.Sprintf("Add the %d missing records shown below at the domain's DNS provider", missing))
 	case missing > 0:
 		res.add("DNS records", "warn", fmt.Sprintf("%d missing (record creation is off)", missing))
+	case dark > 0:
+		where := map[string]string{"berth": "on Berth's nameservers", "cloudflare": "in Cloudflare"}[mode]
+		res.add("DNS records", "warn", fmt.Sprintf("%d are right %s, but public DNS does not return them, so Amazon SES cannot see them. Check at the registrar that the domain uses those nameservers, and that CNAMEs are DNS only (grey cloud) in Cloudflare", dark, where))
 	case made > 0:
 		where := map[string]string{"berth": "on Berth's nameservers", "cloudflare": "in Cloudflare"}[mode]
 		res.add("DNS records", "ok", strings.TrimSpace(fmt.Sprintf("Created %d %s", made, where)))
@@ -712,7 +729,7 @@ func (p *Plugin) setupDomain(w http.ResponseWriter, r *http.Request) {
 	}
 	ds := []Domain{dom}
 	p.decorate(ctx, mc, ds)
-	useSES := ds[0].SESTransport || ds[0].Pending
+	useSES := ds[0].SESTransport || ds[0].Pending || p.sesUnfinished(ctx, c, d)
 	var req struct {
 		SES *bool `json:"ses"`
 	}
@@ -781,7 +798,7 @@ func (p *Plugin) getDomain(w http.ResponseWriter, r *http.Request) {
 		plan, sesView, planErr := p.dnsPlan(ctx, c, mc, d)
 		set("ses", sesView)
 		dn, mode := p.dnsForDomain(ctx, c, owner, d)
-		recs := Check(ctx, dn, plan.Records(), false)
+		recs := p.check(ctx, dn, mode, plan.Records(), false)
 		if planErr == nil {
 			p.saveDNS(ctx, d, mode, recs, nil)
 		}
@@ -835,6 +852,7 @@ func (p *Plugin) editDomain(w http.ResponseWriter, r *http.Request) {
 	}
 	msg := ""
 	if req.SESTransport != nil {
+		p.setSESOff(ctx, d, !*req.SESTransport)
 		if !*req.SESTransport {
 			if err := p.transport(ctx, c, mc, d, false); err != nil {
 				fail(w, err)

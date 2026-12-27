@@ -151,6 +151,7 @@ func (f *fakeMailcow) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // fakeSES keeps identities; verified ones are listed in verified.
 type fakeSES struct {
 	mu       sync.Mutex
+	failed   map[string]bool // SES gave up; cleared by deleting the identity
 	ids      map[string]map[string]any
 	verified map[string]bool
 	auth     []string
@@ -193,13 +194,17 @@ func (f *fakeSES) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		if r.Method == "DELETE" {
 			delete(f.ids, d)
+			delete(f.failed, d)
 			return
 		}
 		st := "PENDING"
+		if f.failed[d] {
+			st = "FAILED"
+		}
 		if f.verified[d] {
 			st = "SUCCESS"
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"VerifiedForSendingStatus": f.verified[d], "DkimAttributes": map[string]any{"Status": st, "Tokens": []string{"tok1", "tok2", "tok3"}}, "MailFromAttributes": id["MailFromAttributes"]})
+		_ = json.NewEncoder(w).Encode(map[string]any{"VerifiedForSendingStatus": f.verified[d], "DkimAttributes": map[string]any{"Status": st, "Tokens": []string{"tok1", "tok2", "tok3"}, "SigningHostedZone": "dkim.eu-test-1.amazonses.com"}, "MailFromAttributes": id["MailFromAttributes"]})
 	default:
 		w.WriteHeader(404)
 	}
@@ -476,5 +481,69 @@ func TestQuoteTXT(t *testing.T) {
 	}
 	if !same(Record{Type: "MX", Content: "mail.x.com"}, "10 Mail.X.com.") {
 		t.Fatal("MX compare")
+	}
+}
+
+func TestFailedSESCheckIsRestarted(t *testing.T) {
+	r := newRig(t)
+	ctx := context.Background()
+	if code, out := r.do("POST", "/domains", map[string]any{"domain": "shop.test"}); code != 200 {
+		t.Fatal(code, out)
+	}
+	if got := r.dns.recs["CNAME tok1._domainkey.shop.test"]; len(got) != 1 || got[0] != "tok1.dkim.eu-test-1.amazonses.com" {
+		t.Fatalf("DKIM CNAME should point at the zone SES gave: %v", got)
+	}
+	// SES gave up, and Berth stopped waiting a while ago.
+	r.ses.failed = map[string]bool{"shop.test": true}
+	r.p.setPending(ctx, "shop.test", false)
+	code, out := r.do("POST", "/domains/shop.test/setup", map[string]any{})
+	if code != 200 || r.ses.failed["shop.test"] {
+		t.Fatal("the SES check was not restarted", code, out)
+	}
+	if _, ok := r.p.pending(ctx)["shop.test"]; !ok {
+		t.Fatal("not waiting for SES again")
+	}
+	if r.ses.ids["shop.test"]["MailFromAttributes"].(map[string]any)["MailFromDomain"] != "bounce.shop.test" {
+		t.Fatal("MAIL FROM not put back")
+	}
+	// A domain that sends is never deleted from SES, whatever its DKIM says.
+	r.ses.verified["shop.test"], r.ses.failed = true, map[string]bool{"shop.test": true}
+	r.do("POST", "/domains/shop.test/setup", map[string]any{})
+	if !r.ses.failed["shop.test"] {
+		t.Fatal("recreated a verified identity")
+	}
+	// Switched off by the admin: setting up again leaves SES off.
+	r.ses.verified["shop.test"] = false
+	r.do("PUT", "/domains/shop.test", map[string]any{"ses_transport": false})
+	r.do("POST", "/domains/shop.test/setup", map[string]any{})
+	if !r.ses.failed["shop.test"] {
+		t.Fatal("SES came back on after an admin switched it off")
+	}
+}
+
+type brokenDNS struct{}
+
+func (brokenDNS) Lookup(context.Context, string, string) ([]string, error) {
+	return nil, fmt.Errorf("timeout")
+}
+
+func TestCheckLive(t *testing.T) {
+	recs := func() []Record {
+		return []Record{
+			{Type: "MX", Name: "a.test", Content: "mail.host.net", Status: "ok"},
+			{Type: "CNAME", Name: "tok._domainkey.a.test", Content: "tok.dkim.amazonses.com", Status: "ok"},
+			{Type: "TXT", Name: "a.test", Content: "v=spf1 mx ~all", Prefix: "v=spf1", Status: "created"},
+		}
+	}
+	pub := &fakeDNS{recs: map[string][]string{"MX a.test": {"10 mail.host.net."}}}
+	got := recs()
+	CheckLive(context.Background(), pub, got)
+	if got[0].Status != "ok" || got[1].Status != "not_live" || got[2].Status != "created" {
+		t.Fatal(got)
+	}
+	got = recs()
+	CheckLive(context.Background(), brokenDNS{}, got)
+	if got[1].Status != "ok" {
+		t.Fatal("a failed lookup proves nothing", got)
 	}
 }

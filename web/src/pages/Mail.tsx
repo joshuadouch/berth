@@ -180,6 +180,7 @@ function RecordStatus({ r }: { r: DNSRecord }) {
   if (r.status === 'created') return <Badge kind="g">Created</Badge>;
   if (r.status === 'missing') return <Badge kind="w">Missing</Badge>;
   if (r.status === 'conflict') return <span title={'Already there: ' + (r.existing ?? []).join(' | ')}><Badge kind="o">Clash</Badge></span>;
+  if (r.status === 'not_live') return <span title="Right in the zone, but public DNS does not return it"><Badge kind="o">Not live</Badge></span>;
   return <span title={r.error}><Badge kind="b">Error</Badge></span>;
 }
 
@@ -204,6 +205,7 @@ function Records({ records }: { records: DNSRecord[] }) {
         {show.priority ? <Field label="Priority"><Copyable value={String(show.priority)} /></Field> : null}
         <Field label="Value"><Copyable value={show.content} /></Field>
         {show.status === 'conflict' && <div className="err">This name already has: {(show.existing ?? []).join('  |  ')}. Berth does not change existing records{show.type === 'TXT' && show.content.startsWith('v=spf1') ? '; merge the SPF includes by hand (one SPF record per name)' : ''}.</div>}
+        {show.status === 'not_live' && <div className="err">This record is right in the zone, but public DNS {show.existing?.length ? <>returns {show.existing.join('  |  ')} instead</> : 'does not return it'}, so Amazon SES and other mail servers cannot see it. Check at the registrar that the domain uses this zone's nameservers{show.type === 'CNAME' ? ', and that the record is DNS only (grey cloud) in Cloudflare' : ''}. A recent change can take a while to show.</div>}
         {show.error && <div className="err">{show.error}</div>}
         {show.type !== 'TXT' && show.type !== 'MX' && <p className="dim" style={{ fontSize: 12 }}>In Cloudflare keep this record DNS only (grey cloud).</p>}
       </Modal>}
@@ -296,8 +298,9 @@ function DomainPage({ domain }: { domain: string }) {
             <div className="cb">
               {!s.configured ? <p className="muted">Amazon SES is not set up; mail goes out directly from mailcow. Add SES keys on the <Link to="/plugins">Plugins</Link> page.</p> : <>
                 {s.error && <div className="err">{s.error}</div>}
+                {s.identity && !s.verified && s.dkim_status === 'FAILED' && <div className="err">Amazon SES did not find the DKIM records within 72 hours and stopped looking. Press <b>Check and fix</b> under DNS records to start its check again.</div>}
                 <div className="kv" style={{ marginBottom: 14 }}>
-                  <div>SES identity</div><div>{s.identity ? (s.verified ? <Badge kind="g">Verified</Badge> : <Badge kind="a">Verifying</Badge>) : <Badge kind="n">Not in SES</Badge>}</div>
+                  <div>SES identity</div><div>{s.identity ? (s.verified ? <Badge kind="g">Verified</Badge> : s.dkim_status === 'FAILED' ? <Badge kind="b">Failed</Badge> : <Badge kind="a">Verifying</Badge>) : <Badge kind="n">Not in SES</Badge>}</div>
                   {s.identity && <><div>DKIM</div><div className="mono">{(s.dkim_status ?? '').toLowerCase()}</div></>}
                   {s.mail_from && <><div>MAIL FROM</div><div className="mono">{s.mail_from} <span className="dim">({(s.mail_from_status ?? '').toLowerCase()})</span></div></>}
                   {d.transport_host && <><div>Transport</div><div className="mono">{d.transport_host}</div></>}
@@ -317,8 +320,9 @@ function DomainPage({ domain }: { domain: string }) {
           <button className="btn s" disabled={busy} onClick={fix} title={writable ? 'Create missing records and re-check' : 'Re-check'}>{busy ? 'Checking…' : writable ? 'Check and fix' : 'Re-check'}</button>
         </div>
       </div>
+      {s.error && <div className="cb"><div className="err">Amazon SES could not be asked, so the records it needs may be missing from this list.</div></div>}
       <Records records={data.records} />
-      <div className="cb dim" style={{ fontSize: 12 }}>{data.dns_mode === 'berth' ? 'Read from the domain\'s zone on your DNS page.' : data.dns_mode === 'cloudflare' ? 'Read from Cloudflare.' : 'Looked up in public DNS. Add the missing ones where the domain\'s DNS is managed; click a record to copy it.'}
+      <div className="cb dim" style={{ fontSize: 12 }}>{data.dns_mode === 'berth' ? 'Read from the domain\'s zone on your DNS page, then checked in public DNS.' : data.dns_mode === 'cloudflare' ? 'Read from Cloudflare, then checked in public DNS.' : 'Looked up in public DNS. Add the missing ones where the domain\'s DNS is managed; click a record to copy it.'}
         {data.dns_mode === 'lookup' && data.cloudflare && <> Is it in Cloudflare? {data.customer ? <>Connect your account on the <Link to="/p/cloudflare">Cloudflare</Link> page</> : <>Connect the account that holds it on the <Link to="/p/cloudflare">Cloudflare</Link> page</>} and the records are added for you.</>}</div>
     </div>
       </div>

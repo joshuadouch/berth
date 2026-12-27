@@ -148,6 +148,7 @@ type MailDNS struct {
 	Missing  int       `json:"missing"`
 	Conflict int       `json:"conflict"`
 	Failed   int       `json:"failed"`
+	NotLive  int       `json:"not_live"` // right in the zone, but public DNS does not return it
 	Error    string    `json:"error,omitempty"`
 	Checked  time.Time `json:"checked,omitempty"`
 }

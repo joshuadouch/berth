@@ -256,11 +256,13 @@ Manages a [mailcow](https://mailcow.email) server: mail domains, mailboxes
    DNS page, otherwise into the **Cloudflare** account connected on the
    Cloudflare page (no website needed), or the one of this plugin's own token.
    Records that already exist with other values are never changed; they show
-   as clashes. Otherwise the page lists the records to add;
+   as clashes. Records that are right in the zone but that public DNS does not
+   return show as **Not live**. Otherwise the page lists the records to add;
 4. once SES has verified the domain (Berth checks every five minutes), turns on
    mailcow's **sender-dependent transport** to `email-smtp.<region>.amazonaws.com:587`
    for that domain. Until then mail goes out directly from mailcow, so nothing
-   bounces while SES is still verifying. Each domain can be switched between
+   bounces while SES is still verifying. SES stops looking for the records
+   after 72 hours; **Check and fix** on the domain's page starts it again. Each domain can be switched between
    SES and direct sending on its page.
 
 Setup:
